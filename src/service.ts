@@ -62,6 +62,27 @@ function refuse<T>(refusal: RewindRefusal): RewindResult<T> {
   return { ok: false, refusal }
 }
 
+/**
+ * Whether a session owns any event past the prefix it inherited from its parent.
+ *
+ * A rewind forks its destination first and restores files second. When the restore
+ * was refused the fork stayed behind as an agent that is still "in this workspace"
+ * but has never written a file. Counting it as busy blocked every later rewind in
+ * that workspace, and every retry left one more such fork behind. When the shape
+ * cannot be read the answer stays conservative.
+ * @param session - the agent's live Session.
+ * @returns true when the session owns at least one event beyond its inherited prefix.
+ */
+function hasOwnEvents(session: Session): boolean {
+  try {
+    const inherited = session.inheritedEventCount
+    if (typeof inherited !== 'number') return true
+    return session.snapshotEvents().length > inherited
+  } catch {
+    return true
+  }
+}
+
 /** The engine's own words when it could not do what was asked. */
 function engineRefusal<T>(run: FilesnapRun, what: string): RewindResult<T> {
   const detail = run.stderr === '' ? `filesnap exited ${run.exit}` : run.stderr
@@ -769,7 +790,11 @@ export class FilesnapRewind extends Service {
     try {
       await this.recovery.assertReady(cwd)
       return await this.recovery.exclusive(cwd, async () => {
-        this.assertWorkspaceIdle(cwd)
+        // The UI forks the destination before it calls rewind, so this conversation
+        // and that destination are themselves agents in this workspace.
+        this.assertWorkspaceIdle(cwd, destination.kind === 'into'
+          ? [agent.session.id, destination.session]
+          : [agent.session.id])
         return this.rewindLocked(agent, selector, destination, signal, confirmation)
       })
     } catch (error) { return refuse({ kind: 'engine', message: String(error) }) }
@@ -929,10 +954,14 @@ export class FilesnapRewind extends Service {
     return { ok: true, value: { token, changes, returnedTo: agent.session.header.parentSession } }
   }
 
-  private assertWorkspaceIdle(cwd: string): void {
+  private assertWorkspaceIdle(cwd: string, except: readonly SessionId[] = []): void {
     const canonical = realpathSync(cwd)
     for (const agent of this.ctx.agents.list?.() ?? []) {
       if (agent.status !== 'running' || agent.session.header.cwd === undefined) continue
+      // The conversation asking for the restore and the fork it restores into are
+      // not strangers here, and an agent that owns no event of its own cannot be
+      // writing files. Only a genuinely busy stranger should stop the restore.
+      if (except.includes(agent.session.id) || !hasOwnEvents(agent.session)) continue
       if (realpathSync(agent.session.header.cwd) === canonical) throw new Error('Stop all agents using this workspace before restoring files.')
     }
   }

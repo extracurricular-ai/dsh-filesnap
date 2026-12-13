@@ -36,7 +36,18 @@ export async function uiRequest(
     case 'rewind': {
       if (input.point === undefined || input.token === undefined || input.child === undefined) throw new Error('Preview and confirmation are required.')
       const child = ctx.get('sessions')?.get(SessionId(input.child))
-      if (child === undefined || child.header.parentSession !== agent.session.id || child.header.cwd !== agent.session.header.cwd) {
+      // DSH 0.3 records `parentSession` only for an `origin: "side"` fork, so an
+      // ordinary fork — the one this dialog creates — carries no parent at all and
+      // requiring one refused every rewind. The inherited-prefix check below still
+      // proves the lineage, so a missing parent is accepted while a recorded,
+      // different parent is not; each refusal now names the condition that failed.
+      if (child === undefined) {
+        throw new Error('The destination fork is not open in this window. Reopen it and preview the rewind again.')
+      }
+      if (child.header.cwd !== agent.session.header.cwd) {
+        throw new Error('The destination must be a live fork of this conversation in the same workspace.')
+      }
+      if (child.header.parentSession !== undefined && child.header.parentSession !== agent.session.id) {
         throw new Error('The destination must be a live fork of this conversation in the same workspace.')
       }
       const point = selectPoint(unwrap(await service.points(agent, signal)), input.point)
