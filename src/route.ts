@@ -98,10 +98,14 @@ type ChannelResult =
  */
 export function mountUiChannel(ctx: Context, dispatch: UiDispatch): void {
   const claimCore = (): void => { ctx.connection.rpc.handle(UI_CHANNEL, dispatch) }
+  /** Whether a failed claim is the composition-order failure a late retry can fix. */
+  const missingWebServer = (error: unknown): boolean => /RPC channels require a WebServer/i.test(String(error))
+  let refusal: unknown
   try {
     claimCore()
     return
-  } catch {
+  } catch (error) {
+    refusal = error
     // The registration is the effect body `owner.webServer.register(route)`,
     // and the property read throws before any route exists — nothing is
     // left half-mounted by the attempt above.
@@ -113,14 +117,18 @@ export function mountUiChannel(ctx: Context, dispatch: UiDispatch): void {
     // hook used to fall straight through to the hand-rolled route below, where every
     // POST answered `400 body is not JSON` until the plugin was re-mounted from the
     // Plugins page. Claiming the core channel again once this plugin's own injection
-    // resolved makes a cold start behave exactly like that re-mount.
-    try {
-      claimCore()
-      return
-    } catch (error) {
-      // A claim that only needed the service to appear may report a duplicate if the
-      // first attempt registered after all; that is success too.
-      if (/already|duplicate/i.test(String(error))) return
+    // resolved makes a cold start behave exactly like that re-mount. Any other
+    // refusal keeps the historical single-attempt fallback, because a harness that
+    // rejects the channel for its own reasons must not be retried behind its back.
+    if (missingWebServer(refusal)) {
+      try {
+        claimCore()
+        return
+      } catch (error) {
+        // A claim that only needed the service to appear may report a duplicate if
+        // the first attempt registered after all; that is success too.
+        if (/already|duplicate/i.test(String(error))) return
+      }
     }
     // The inject above guarantees the service; `.get` keeps the type local,
     // since this package does not depend on dsh-host-webserver's declarations.
