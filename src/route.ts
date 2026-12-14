@@ -97,8 +97,9 @@ type ChannelResult =
  * @param dispatch - decoded endpoint handler shared by both mounting paths.
  */
 export function mountUiChannel(ctx: Context, dispatch: UiDispatch): void {
+  const claimCore = (): void => { ctx.connection.rpc.handle(UI_CHANNEL, dispatch) }
   try {
-    ctx.connection.rpc.handle(UI_CHANNEL, dispatch)
+    claimCore()
     return
   } catch {
     // The registration is the effect body `owner.webServer.register(route)`,
@@ -107,6 +108,20 @@ export function mountUiChannel(ctx: Context, dispatch: UiDispatch): void {
   }
   const connection = ctx.connection
   ctx.inject(['webServer'], (webCtx) => {
+    // A cold host start composes Connection before `webServer` is visible to it, so
+    // the claim above throws `connection: RPC channels require a WebServer` and this
+    // hook used to fall straight through to the hand-rolled route below, where every
+    // POST answered `400 body is not JSON` until the plugin was re-mounted from the
+    // Plugins page. Claiming the core channel again once this plugin's own injection
+    // resolved makes a cold start behave exactly like that re-mount.
+    try {
+      claimCore()
+      return
+    } catch (error) {
+      // A claim that only needed the service to appear may report a duplicate if the
+      // first attempt registered after all; that is success too.
+      if (/already|duplicate/i.test(String(error))) return
+    }
     // The inject above guarantees the service; `.get` keeps the type local,
     // since this package does not depend on dsh-host-webserver's declarations.
     const webServer = webCtx.get('webServer') as WebServer
