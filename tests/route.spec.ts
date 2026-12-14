@@ -69,12 +69,18 @@ afterEach(async () => {
  */
 async function mount(options: {
   officialThrows: boolean
+  /**
+   * Refuse the first claim the way a cold host start does — `connection` composed
+   * before `webServer` was visible to it — and accept the next one.
+   */
+  officialFailsOnce?: boolean | undefined
   rejection?: number | undefined
   dispatch?: UiDispatch | undefined
 }): Promise<{ routes: MountedRoute[]; calls: Call[]; channels: string[] }> {
   const routes: MountedRoute[] = []
   const calls: Call[] = []
   const channels: string[] = []
+  let claims = 0
   const dispatch: UiDispatch = options.dispatch ?? (async (endpoint, payload, signal) => {
     calls.push({ endpoint, payload, signal })
     return { ok: true, value: { ok: true, message: `answered ${endpoint}` } }
@@ -84,6 +90,8 @@ async function mount(options: {
     rpc: {
       handle: (channel: string, _handler: unknown) => {
         channels.push(channel)
+        claims += 1
+        if (options.officialFailsOnce === true && claims === 1) throw new Error('connection: RPC channels require a WebServer')
         if (options.officialThrows) throw new Error('cannot get property "webServer" without inject')
         return () => Promise.resolve()
       },
@@ -155,6 +163,16 @@ describe('mounting the UI channel', () => {
     const { routes, channels } = await mount({ officialThrows: true })
     expect(channels).toEqual([UI_CHANNEL])
     expect(routes.map(route => [route.kind, route.path])).toEqual([['prefix', UI_CHANNEL]])
+  })
+
+  it('claims the core channel again once webServer resolves after a cold-start refusal', async () => {
+    // On DSH 0.3 the connection service composes before it can see `webServer`, so the
+    // first claim throws and the plugin used to fall through to its own route — which
+    // then answered 400 to every POST until the plugin was re-mounted. The retry has to
+    // happen, and the direct route has to stay unmounted.
+    const { routes, channels } = await mount({ officialThrows: false, officialFailsOnce: true })
+    expect(channels).toEqual([UI_CHANNEL, UI_CHANNEL])
+    expect(routes).toEqual([])
   })
 
   it('wires the plugin registration through the direct route end to end', async () => {
